@@ -30,12 +30,25 @@ static void reset_avc_cache(u32 seqno)
 #if defined(KSU_COMPAT_USE_SELINUX_STATE)
 static struct policydb *get_policydb(void) { return &selinux_state.ss->policydb; }
 static rwlock_t *get_policy_rwlock(void) { return &selinux_state.ss->policy_rwlock; }
+static u32 get_latest_granting_inc(void)
+{
+	selinux_state.ss->latest_granting++;
+	return selinux_state.ss->latest_granting;
+}
 #else /* ! KSU_COMPAT_USE_SELINUX_STATE */
 static struct policydb *get_policydb(void) { return &policydb; }
 static rwlock_t *get_policy_rwlock(void)
 {
 	extern rwlock_t policy_rwlock __weak;
 	return &policy_rwlock;
+}
+static u32 get_latest_granting_inc(void)
+{
+	extern u32 latest_granting __weak;
+	if (!&latest_granting)
+		return 0;	
+	latest_granting++;
+	return latest_granting;
 }
 #endif /* ! KSU_COMPAT_USE_SELINUX_STATE */
 
@@ -53,7 +66,50 @@ static noinline rwlock_t *ksym_get_policy_rwlock(void)
 	return lock;
 }
 #define get_policy_rwlock ksym_get_policy_rwlock
+
+static noinline u32 ksym_get_latest_granting_inc(void)
+{
+	static bool initialized = false;
+	static u32 *granting = nullptr;
+	if (!initialized) {
+		granting = (u32 *)kallsyms_lookup_name("latest_granting");
+		initialized = true;
+	}
+
+	if (!granting)
+		return 0;
+
+	(*granting)++;
+	return *granting;
+}
+#define get_latest_granting_inc ksym_get_latest_granting_inc
 #endif
+
+static int ksu_write_live_policy_fn(void *data)
+{
+	struct policydb *db = get_policydb();
+	struct policy_file *fp = data;
+	size_t capacity = fp->len;
+	int ret = policydb_write(db, fp);
+
+	if (!ret)
+		db->len = capacity - fp->len;
+	return ret;
+}
+
+// Allocate outside the lock. Legacy kernels update the live policy in place.
+static int ksu_write_live_policy(struct policy_file *fp)
+{
+	rwlock_t *lock = get_policy_rwlock();
+	int ret;
+
+	if (!lock)
+		return stop_machine(ksu_write_live_policy_fn, fp, NULL);
+	write_lock(lock);
+	ret = ksu_write_live_policy_fn(fp);
+	write_unlock(lock);
+	return ret;
+}
 
 #endif // < 5.10
 
@@ -160,6 +216,10 @@ void apply_kernelsu_rules()
 	db = &pol->policydb;
 
 	apply_kernelsu_rules_fn((void *)db);
+	if (ksu_update_sepolicy_len(db, &old_pol->policydb)) {
+		ksu_destroy_sepolicy(pol);
+		goto out_unlock;
+	}
 
 	pol->latest_granting = old_pol->latest_granting + 1;
 	rcu_assign_pointer(selinux_state.policy, pol);
@@ -200,8 +260,10 @@ do_stop_machine:
 	stop_machine(apply_kernelsu_rules_fn, (void *)db, NULL);
 
 out_flush:
+	if (ksu_update_sepolicy_len(db, NULL))
+		pr_err("sepolicy: failed to refresh live policy length\n");
 	smp_mb();
-	reset_avc_cache(0);
+	reset_avc_cache(get_latest_granting_inc());
 #endif
 }
 
@@ -556,6 +618,10 @@ int handle_sepolicy(void __user *user_data, u64 data_len)
 		cmd_index++;
 	}
 
+	ret = ksu_update_sepolicy_len(db, &old_pol->policydb);
+	if (ret)
+		goto out_drop_new_policy;
+
 	pol->latest_granting = old_pol->latest_granting + 1;
 	rcu_assign_pointer(selinux_state.policy, pol);
 	synchronize_rcu();
@@ -690,11 +756,13 @@ do_stop_machine:
 	ret = stop_machine(handle_sepolicy_fn, (void *)&ctx, NULL);
 
 out_done:
+	if (ksu_update_sepolicy_len(get_policydb(), NULL))
+		pr_err("sepolicy: failed to refresh live policy length\n");
 	if (ret)
 		goto out_free;
 
 	smp_mb();
-	reset_avc_cache(0);
+	reset_avc_cache(get_latest_granting_inc());
 	ret = success_cmd_count;
 
 out_free:

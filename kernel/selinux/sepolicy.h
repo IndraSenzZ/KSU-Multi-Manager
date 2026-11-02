@@ -3,6 +3,8 @@
 
 #include "ss/policydb.h"
 
+int ksu_update_sepolicy_len(struct policydb *db, const struct policydb *old_db);
+
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
 struct selinux_policy *ksu_dup_sepolicy(struct selinux_policy *old_pol);
 
