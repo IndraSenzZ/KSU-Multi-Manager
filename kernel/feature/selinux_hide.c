@@ -157,6 +157,13 @@ static __nocfi ssize_t ksu_selinux_transaction_write(struct file *file, const ch
 		goto skip_destroy;
 
 	kbuf[len] = 0;
+
+	bool dirty = false;
+	if (ino == SEL_ACCESS) {
+		char scon[64], tcon[64];
+		if (sscanf(kbuf, "%63s %63s", scon, tcon) == 2)
+			dirty = ksu_is_dirty_query(scon, tcon);
+	}
 	if (ino == SEL_CONTEXT && ksu_should_destroy_context(kbuf, len, true)) {
 		pr_info_ratelimited("selinux_hide: selinux_transaction_write: destroy: %s \n", kbuf);
 		simple_transaction_get(file, nullptr, size);
@@ -191,6 +198,12 @@ static __nocfi ssize_t ksu_selinux_transaction_write(struct file *file, const ch
 		pr_info("ar->data: before: %s \n", ar->data);
 
 	avd_seqno = 1; // simple_transaction_set()
+	if (dirty) {
+		avd_allowed = 0;
+		avd_auditallow = 0;
+		avd_auditdeny = 0xffffffff;
+		avd_flags = 0;
+	}
 	ar->size = scnprintf(ar->data, SIMPLE_TRANSACTION_LIMIT, "%x %x %x %x %u %x", avd_allowed, ff, avd_auditallow, avd_auditdeny, avd_seqno, avd_flags);
 
 	if (IS_ENABLED(CONFIG_KSU_DEBUG))
@@ -379,9 +392,11 @@ static int ksu_selinux_hide_init_thread(void *data)
 	const char *init_adb_args[] = { "init", "adb_data_file", NULL };
 	ksu_add_shit_to_list(KSU_SEPOLICY_CMD_NORMAL_PERM, init_adb_args);
 
-	// we move this to a module instead
-	// const char *adbroot_args[] = { "adbroot", NULL };
-	// ksu_add_shit_to_list(KSU_SEPOLICY_CMD_TYPE, adbroot_args);
+	const char *adbroot_args[] = { "adbroot", NULL };
+	ksu_add_shit_to_list(KSU_SEPOLICY_CMD_TYPE, adbroot_args);
+
+	const char *zygisk_args[] = { "zygisk_file", NULL };
+	ksu_add_shit_to_list(KSU_SEPOLICY_CMD_TYPE, zygisk_args);
 
 	int tries = 0;
 try_again:

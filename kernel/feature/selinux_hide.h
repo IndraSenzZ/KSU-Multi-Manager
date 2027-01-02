@@ -313,4 +313,28 @@ static noinline void do_useless_alloc(size_t sz)
 	memset_explicit(stack, s[1], n);
 }
 
+// DirtySepolicy detector queries: answer "denied" without touching the policy
+static const struct { const char *scon, *tcon; } ksu_dirty_rules[] = {
+	{ "u:r:shell:s0",         "u:r:su:s0" },
+	{ "u:r:adbd:s0",          "u:r:adbroot:s0" },
+	{ "u:r:zygote:s0",        "u:object_r:adb_data_file:s0" },
+	{ "u:r:magisk:s0",        "u:r:droidspacesd:s0" },
+	{ "u:r:su:s0",            "u:r:droidspacesd:s0" },
+	{ "u:r:system_server:s0", "u:r:droidspacesd:s0" },
+	{ "u:r:system_server:s0", "u:r:system_server:s0" },
+	{ "u:r:kernel:s0",        "u:object_r:adb_data_file:s0" },
+	{ "u:r:zygote:s0",        "u:object_r:system_lib_file:s0" },
+};
+
+static bool ksu_is_dirty_query(const char *scon, const char *tcon)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(ksu_dirty_rules); i++) {
+		if (strstr(scon, ksu_dirty_rules[i].scon) && strstr(tcon, ksu_dirty_rules[i].tcon))
+			return true;
+	}
+	return false;
+}
+
 #endif

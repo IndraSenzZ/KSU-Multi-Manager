@@ -151,7 +151,7 @@ static void sh_simple_transaction_set(struct file *file, size_t n)
 }
 #endif // 0
 
-static inline void sh_swap_seqno(struct av_decision *avd)
+static inline void sh_swap_seqno(struct av_decision *avd, bool dirty)
 {
 	if (unlikely(!ksu_selinux_hide_enabled))
 		return;
@@ -162,19 +162,45 @@ static inline void sh_swap_seqno(struct av_decision *avd)
 	if (!avd)
 		return;
 	avd->seqno = 1;
+	if (dirty) {
+		avd->allowed = 0;
+		avd->auditallow = 0;
+		avd->auditdeny = 0xffffffff;
+		avd->flags = 0;
+	}
+}
+
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 4, 0) && defined(KSU_COMPAT_HAS_SELINUX_STATE)
+#define ksu_sid_to_context(sid, str, len)	security_sid_to_context(&selinux_state, sid, str, len)
+#else
+#define ksu_sid_to_context(sid, str, len)	security_sid_to_context(sid, str, len)
+#endif
+
+static bool sh_is_dirty_sids(u32 ssid, u32 tsid)
+{
+	char *scon = nullptr, *tcon = nullptr;
+	u32 slen, tlen;
+	bool dirty = false;
+
+	if (!ksu_sid_to_context(ssid, &scon, &slen) && !ksu_sid_to_context(tsid, &tcon, &tlen))
+		dirty = ksu_is_dirty_query(scon, tcon);
+
+	kfree(scon);
+	kfree(tcon);
+	return dirty;
 }
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 4, 0) && defined(KSU_COMPAT_HAS_SELINUX_STATE)
 static void sh_security_compute_av_user(struct selinux_state *state, u32 ssid, u32 tsid, u16 tclass, struct av_decision *avd)
 {
 	security_compute_av_user(state, ssid, tsid, tclass, avd);
-	sh_swap_seqno(avd);
+	sh_swap_seqno(avd, sh_is_dirty_sids(ssid, tsid));
 }
 #else
 static void sh_security_compute_av_user(u32 ssid, u32 tsid, u16 tclass, struct av_decision *avd)
 {
 	security_compute_av_user(ssid, tsid, tclass, avd);
-	sh_swap_seqno(avd);
+	sh_swap_seqno(avd, sh_is_dirty_sids(ssid, tsid));
 }
 #endif
 
